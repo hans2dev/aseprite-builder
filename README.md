@@ -122,6 +122,25 @@ aseprite_build.bat
 aseprite_build.bat v1.3.17
 ```
 
+### Windows updater (update-aseprite.ps1)
+Installs or updates Aseprite from this repository's **Releases** (run the *Build Aseprite* workflow first to publish a new version).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\update-aseprite.ps1                     # latest release
+powershell -ExecutionPolicy Bypass -File .\update-aseprite.ps1 -Version v1.3.18.6  # specific version / roll back
+powershell -ExecutionPolicy Bypass -File .\update-aseprite.ps1 -Root E:\Tools\Aseprite
+```
+
+```
+<Root>\                  default: D:\ImageGenTools\_Tools\Aseprite
+  ├── current\           junction to the active version; always launch current\aseprite.exe
+  ├── versions\vX.X.X\   program files (2 versions kept, see -Keep)
+  └── user\              settings, extensions (ASEPRITE_USER_FOLDER)
+```
+- The first run copies settings from an existing `Aseprite-v*-Windows*` folder next to `<Root>` (or `-LegacyDir`); that folder is left untouched
+- Downloads are checked against the release's SHA-256 and test-run before `current` is switched
+- Sets the user variable `ASEPRITE_USER_FOLDER`, which affects every Aseprite of that Windows account. If you also use another one (e.g. Steam), pass `-NoEnvironment` and launch `<Root>\aseprite.cmd` instead
+
 ### Linux/macOS (aseprite_build.sh)
 Bash script that:
 - Auto-detects OS (Linux/macOS) and architecture
