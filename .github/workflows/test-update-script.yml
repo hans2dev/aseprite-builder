@@ -1,0 +1,88 @@
+name: Test update-aseprite.ps1
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - update-aseprite.ps1
+      - .github/workflows/test-update-script.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.shell }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      PS_EXE: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Migrate, update, roll back
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
+          function Update([string[]]$More) {
+            & $env:PS_EXE -NoProfile -ExecutionPolicy Bypass -File .\update-aseprite.ps1 -Root $root @More | Out-Host
+            $script:code = $LASTEXITCODE
+          }
+          function UserVar { [Environment]::GetEnvironmentVariable('ASEPRITE_USER_FOLDER', 'User') }
+
+          $tools = Join-Path $env:RUNNER_TEMP 'My _Tools'
+          $root = "$tools\Aseprite"
+          $legacy = "$tools\Aseprite-v1.3.18.6-Windows-x64"
+          mkdir "$legacy\extensions\mine", "$legacy\data", "$tools\Aseprite-v1.3.9-Windows-x64" | Out-Null
+          'x' | Set-Content "$legacy\aseprite.exe", "$legacy\hello_laf.exe", "$legacy\zlib.dll", "$legacy\data\gui.xml", "$tools\Aseprite-v1.3.9-Windows-x64\aseprite.exe"
+          'marker' | Set-Content "$legacy\aseprite.ini", "$legacy\extensions\mine\package.json"
+          $before = (Get-ChildItem $legacy -Recurse -File).Count
+
+          Update '-Version', 'v1.3.18.6'
+          Assert ($code -eq 0) 'first run'
+          Assert ((Get-Item "$root\current").Target -eq "$root\versions\v1.3.18.6") 'current -> v1.3.18.6'
+          Assert ((Get-Content "$root\user\aseprite.ini") -eq 'marker') 'settings migrated from newest legacy folder'
+          Assert (Test-Path "$root\user\extensions\mine\package.json") 'extensions migrated'
+          Assert (-not (Get-ChildItem "$root\user" -Recurse -Include *.exe, *.dll, gui.xml)) 'program files not migrated'
+          Assert ((Get-ChildItem $legacy -Recurse -File).Count -eq $before) 'legacy folder untouched'
+          Assert ((UserVar) -eq "$root\user") 'user variable set'
+
+          # Aseprite itself must resolve its settings to user\
+          $env:ASEPRITE_USER_FOLDER = UserVar
+          'print(app.fs.userConfigPath)' | Set-Content "$env:RUNNER_TEMP\p.lua"
+          Start-Process "$root\current\aseprite.exe" -ArgumentList '--batch', '--script', "$env:RUNNER_TEMP\p.lua" -Wait -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP\p.txt"
+          $cfg = "$(Get-Content "$env:RUNNER_TEMP\p.txt" -Raw)".Trim()
+          Assert ($cfg.TrimEnd('\') -eq "$root\user") "Aseprite uses '$cfg'"
+
+          # Older versions: only the newest one besides the active version stays
+          mkdir "$root\versions\v1.3.9", "$root\versions\v1.3.10", "$root\versions\my-notes" | Out-Null
+          'edited' | Set-Content "$root\user\aseprite.ini"
+          Update
+          Assert ($code -eq 0) 'update to latest'
+          Assert ((Get-Content "$root\user\aseprite.ini") -eq 'edited') 'settings kept on update'
+          Assert (-not (Test-Path "$root\versions\v1.3.9")) 'old version pruned'
+          Assert (Test-Path "$root\versions\my-notes") 'unrelated folder kept'
+          Assert (@(Get-ChildItem "$root\versions" -Directory -Filter 'v*').Count -eq 2) 'two versions kept'
+          Assert (Test-Path "$root\current\aseprite.exe") 'current is usable'
+
+          Update '-Version', 'v1.3.18.6'
+          Assert ($code -eq 0 -and (Get-Item "$root\current").Target -eq "$root\versions\v1.3.18.6") 'roll back'
+
+          Update '-Version', 'v0.0.1'
+          Assert ($code -ne 0 -and (Test-Path "$root\current\aseprite.exe")) 'unknown version fails, current intact'
+
+          # -NoEnvironment: separate launcher, variable untouched
+          [Environment]::SetEnvironmentVariable('ASEPRITE_USER_FOLDER', 'C:\other', 'User')
+          Update
+          Assert ($code -ne 0) 'foreign variable is not overwritten'
+          Update '-NoEnvironment'
+          Assert ($code -eq 0 -and (UserVar) -eq 'C:\other') '-NoEnvironment leaves variable alone'
+          $env:ASEPRITE_USER_FOLDER = $null
+          cmd /c "`"$root\aseprite.cmd`" --batch --version"
+          Assert ($LASTEXITCODE -eq 0) 'aseprite.cmd starts'
+          exit 0
